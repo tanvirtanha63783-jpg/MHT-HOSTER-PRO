@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mht
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_production}
+      POSTGRES_DB: mht_hoster_pro
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mht -d mht_hoster_pro"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://mht:${POSTGRES_PASSWORD:-change_me_in_production}@postgres:5432/mht_hoster_pro?schema=public
+      JWT_SECRET: ${JWT_SECRET:-change_jwt_secret_at_least_32_chars_long}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:-change_worker_shared_secret}
+      BOT_WORKER_URL: http://bot-worker:8081
+      DATA_ROOT: /data/mht-hoster-pro
+    ports:
+      - "3000:3000"
+    volumes:
+      - mhtdata:/data/mht-hoster-pro
+
+  bot-worker:
+    build: .
+    restart: unless-stopped
+    command: ["python3", "worker.py"]
+    environment:
+      BOT_WORKER_PORT: 8081
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:-change_worker_shared_secret}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      MAIN_SERVER_URL: http://web:3000
+      DATA_ROOT: /data/mht-hoster-pro
+    volumes:
+      - mhtdata:/data/mht-hoster-pro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  pgdata:
+  mhtdata:

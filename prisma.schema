@@ -1,0 +1,544 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum ProjectType {
+  WEBSITE
+  TELEGRAM_BOT
+  ANDROID_APK
+}
+
+enum ServiceStatus {
+  PENDING
+  DEPLOYING
+  BUILDING
+  RUNNING
+  STOPPED
+  FAILED
+  CRASHED
+}
+
+enum HostingProvider {
+  LOCAL_STATIC
+  RENDER
+  CLAUDEHOSTER
+}
+
+enum DomainStatus {
+  PENDING_VERIFICATION
+  VERIFIED
+  CONNECTED
+  FAILED
+}
+
+enum BuildMode {
+  DEBUG
+  RELEASE
+}
+
+enum NotificationType {
+  DEPLOY_SUCCESS
+  DEPLOY_FAILURE
+  BOT_STARTED
+  BOT_STOPPED
+  BOT_CRASHED
+  APK_SUCCESS
+  APK_FAILURE
+  STORAGE_WARNING
+  SECURITY_ALERT
+  LOGIN_ALERT
+  SYSTEM
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_FOR_RESPONSE
+  RESOLVED
+}
+
+enum PlanTier {
+  FREE
+  STARTER
+  PRO
+  BUSINESS
+}
+
+enum AnnouncementType {
+  MAINTENANCE
+  FEATURE
+  UPDATE
+  SECURITY
+  INTERRUPTION
+}
+
+model User {
+  id                String            @id @default(cuid())
+  email             String            @unique
+  username          String            @unique
+  passwordHash      String
+  fullName          String?
+  avatarUrl         String?
+  role              Role              @default(USER)
+  status            UserStatus        @default(ACTIVE)
+  emailVerified     Boolean           @default(false)
+  resetTokenHash    String?
+  resetTokenExpires DateTime?
+  theme             String            @default("dark")
+  accentColor       String            @default("#38bdf8")
+  language          String            @default("en")
+  timezone          String            @default("UTC")
+  performanceMode   String            @default("balanced")
+  compactNav        Boolean           @default(false)
+  dashboardLayout   Json?
+  emailNotify       Boolean           @default(false)
+  storageUsedBytes  BigInt            @default(0)
+  buildMinutesUsed  Float             @default(0)
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  lastLoginAt       DateTime?
+
+  sessions          Session[]
+  projects          Project[]
+  notifications     Notification[]
+  apiKeys           ApiKey[]
+  webhooks          Webhook[]
+  backups           Backup[]
+  supportTickets    SupportTicket[]
+  ticketReplies     TicketReply[]
+  subscriptions     Subscription[]
+  usageRecords      UsageRecord[]
+  auditLogs         AuditLog[]
+  dismissedNotices  DismissedAnnouncement[]
+
+  @@index([email])
+  @@index([username])
+  @@index([role, status])
+}
+
+model Session {
+  id          String   @id @default(cuid())
+  userId      String
+  tokenHash   String   @unique
+  userAgent   String?
+  ipAddress   String?
+  deviceLabel String?
+  isRevoked   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  lastUsedAt  DateTime @default(now())
+  expiresAt   DateTime
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRevoked])
+  @@index([expiresAt])
+}
+
+model Project {
+  id          String          @id @default(cuid())
+  userId      String
+  name        String
+  slug        String          @unique
+  description String?
+  type        ProjectType
+  status      ServiceStatus   @default(STOPPED)
+  storageBytes BigInt         @default(0)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  website     Website?
+  telegramBot TelegramBot?
+  apkProject  ApkProject?
+  deployments DeploymentJob[]
+  builds      BuildJob[]
+  domains     Domain[]
+  backups     Backup[]
+  monitors    MonitorCheck[]
+
+  @@index([userId, type])
+  @@index([slug])
+}
+
+model Website {
+  id                String          @id @default(cuid())
+  projectId         String          @unique
+  provider          HostingProvider @default(LOCAL_STATIC)
+  framework         String          @default("static")
+  providerServiceId String?
+  liveUrl           String?
+  desiredName       String?
+  status            ServiceStatus   @default(STOPPED)
+  envVarsEncrypted  String?
+  monitorIntervalSec Int            @default(300)
+  monitorEnabled    Boolean         @default(true)
+  lastDeployedAt    DateTime?
+  lastRestartAt     DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  project           Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model TelegramBot {
+  id                 String        @id @default(cuid())
+  projectId          String        @unique
+  telegramBotId      String?
+  botName            String?
+  botUsername        String?
+  botLink            String?
+  botAvatarUrl       String?
+  tokenEncrypted     String
+  tokenFingerprint   String
+  entryFile          String        @default("bot.py")
+  runMode            String        @default("polling")
+  webhookUrl         String?
+  status             ServiceStatus @default(STOPPED)
+  workerNodeId       String?
+  cpuPercent         Float?
+  memoryMb           Float?
+  uptimeSeconds      Int           @default(0)
+  restartCount       Int           @default(0)
+  lastStartedAt      DateTime?
+  lastRestartAt      DateTime?
+  lastStoppedAt      DateTime?
+  deployedAt         DateTime?
+  tokenConfigNote    String?
+  dependenciesJson   Json?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  project            Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model ApkProject {
+  id               String        @id @default(cuid())
+  projectId        String        @unique
+  appName          String
+  packageName      String
+  versionName      String        @default("1.0.0")
+  versionCode      Int           @default(1)
+  description      String?
+  logoPath         String?
+  logoWidth        Int?
+  logoHeight       Int?
+  minSdk           Int           @default(24)
+  targetSdk        Int           @default(34)
+  buildMode        BuildMode     @default(DEBUG)
+  permissionsJson  Json?
+  projectTemplate  String?
+  keystoreEncrypted String?
+  lastApkPath      String?
+  lastApkSizeBytes BigInt?
+  lastBuildAt      DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  project          Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model DeploymentJob {
+  id            String          @id @default(cuid())
+  projectId     String
+  userId        String
+  provider      HostingProvider
+  status        ServiceStatus   @default(PENDING)
+  progress      Int             @default(0)
+  stage         String          @default("Queued")
+  logs          String          @default("")
+  deployedUrl   String?
+  errorId       String?
+  errorMessage  String?
+  startedAt     DateTime        @default(now())
+  finishedAt    DateTime?
+
+  project       Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, startedAt])
+  @@index([userId, status])
+}
+
+model BuildJob {
+  id               String        @id @default(cuid())
+  projectId        String
+  userId           String
+  status           ServiceStatus @default(PENDING)
+  progress         Int           @default(0)
+  stage            String        @default("Uploading project")
+  logs             String        @default("")
+  artifactPath     String?
+  artifactSizeBytes BigInt?
+  durationSeconds  Int?
+  errorId          String?
+  errorMessage     String?
+  errorLocation    String?
+  startedAt        DateTime      @default(now())
+  finishedAt       DateTime?
+
+  project          Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, startedAt])
+  @@index([userId, status])
+}
+
+model Domain {
+  id                 String       @id @default(cuid())
+  projectId          String
+  hostname           String       @unique
+  verificationToken  String
+  status             DomainStatus @default(PENDING_VERIFICATION)
+  cnameTarget        String?
+  aRecordTarget      String?
+  sslStatus          String       @default("pending")
+  sslExpiresAt       DateTime?
+  lastCheckedAt      DateTime?
+  verifiedAt         DateTime?
+  lastError          String?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  project            Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+}
+
+model MonitorCheck {
+  id             String   @id @default(cuid())
+  projectId      String
+  isOnline       Boolean
+  httpStatus     Int?
+  responseTimeMs Int?
+  sslValid       Boolean?
+  errorMessage   String?
+  checkedAt      DateTime @default(now())
+
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, checkedAt])
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  message   String
+  projectId String?
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model ApiKey {
+  id          String    @id @default(cuid())
+  userId      String
+  name        String
+  keyPrefix   String
+  keyHash     String    @unique
+  permissions String[]
+  usageCount  Int       @default(0)
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Webhook {
+  id             String            @id @default(cuid())
+  userId         String
+  url            String
+  secretEncrypted String
+  events         String[]
+  isActive       Boolean           @default(true)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveries     WebhookDelivery[]
+
+  @@index([userId])
+}
+
+model WebhookDelivery {
+  id          String   @id @default(cuid())
+  webhookId   String
+  event       String
+  payloadJson Json
+  statusCode  Int?
+  success     Boolean
+  attempt     Int      @default(1)
+  error       String?
+  deliveredAt DateTime @default(now())
+
+  webhook     Webhook  @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
+  @@index([webhookId, deliveredAt])
+}
+
+model Backup {
+  id          String      @id @default(cuid())
+  userId      String
+  projectId   String
+  type        ProjectType
+  label       String
+  filePath    String
+  sizeBytes   BigInt
+  isEncrypted Boolean     @default(true)
+  isScheduled Boolean     @default(false)
+  createdAt   DateTime    @default(now())
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project     Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model SupportTicket {
+  id        String       @id @default(cuid())
+  userId    String
+  subject   String
+  category  String       @default("general")
+  priority  String       @default("normal")
+  status    TicketStatus @default(OPEN)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  replies   TicketReply[]
+
+  @@index([userId, status])
+}
+
+model TicketReply {
+  id        String        @id @default(cuid())
+  ticketId  String
+  userId    String
+  isStaff   Boolean       @default(false)
+  body      String
+  createdAt DateTime      @default(now())
+
+  ticket    SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId, createdAt])
+}
+
+model Announcement {
+  id        String           @id @default(cuid())
+  title     String
+  body      String
+  type      AnnouncementType @default(UPDATE)
+  isActive  Boolean          @default(true)
+  createdAt DateTime         @default(now())
+  expiresAt DateTime?
+
+  dismissed DismissedAnnouncement[]
+
+  @@index([isActive, createdAt])
+}
+
+model DismissedAnnouncement {
+  id             String       @id @default(cuid())
+  userId         String
+  announcementId String
+  dismissedAt    DateTime     @default(now())
+
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  announcement   Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, announcementId])
+}
+
+model Subscription {
+  id              String   @id @default(cuid())
+  userId          String
+  plan            PlanTier @default(FREE)
+  status          String   @default("active")
+  websiteLimit    Int      @default(3)
+  botLimit        Int      @default(2)
+  apkBuildLimit   Int      @default(10)
+  storageLimitMb  Int      @default(500)
+  buildMinutesMax Int      @default(60)
+  priceUsd        Float    @default(0)
+  currentPeriodStart DateTime @default(now())
+  currentPeriodEnd   DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+}
+
+model UsageRecord {
+  id          String   @id @default(cuid())
+  userId      String
+  metric      String
+  value       Float
+  recordedAt  DateTime @default(now())
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, metric, recordedAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String
+  entityType String?
+  entityId   String?
+  ipAddress  String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+}
+
+model SystemSetting {
+  key       String   @id
+  valueJson Json
+  updatedAt DateTime @updatedAt
+}
+
+model WorkerHeartbeat {
+  workerId   String   @id
+  workerType String
+  status     String   @default("healthy")
+  metadata   Json?
+  lastSeenAt DateTime @updatedAt
+}
+
+model AbuseReport {
+  id          String   @id @default(cuid())
+  reporterId  String?
+  targetType  String
+  targetId    String
+  reason      String
+  status      String   @default("open")
+  createdAt   DateTime @default(now())
+}

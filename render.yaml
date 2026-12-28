@@ -1,0 +1,64 @@
+services:
+  - type: web
+    name: mht-hoster-pro-web
+    env: docker
+    plan: starter
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: mht-data
+      mountPath: /data/mht-hoster-pro
+      sizeGB: 5
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3000
+      - key: DATABASE_URL
+        fromDatabase:
+          name: mht-hoster-pro-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        generateValue: true
+      - key: WORKER_SHARED_SECRET
+        generateValue: true
+      - key: DATA_ROOT
+        value: /data/mht-hoster-pro
+      - key: RENDER_API_KEY
+        sync: false
+      - key: CLAUDEHOSTER_API_URL
+        sync: false
+      - key: CLAUDEHOSTER_API_KEY
+        sync: false
+
+  - type: worker
+    name: mht-hoster-pro-bot-worker
+    env: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 worker.py
+    envVars:
+      - key: BOT_WORKER_PORT
+        value: 8081
+      - key: DATA_ROOT
+        value: /data/mht-hoster-pro
+      - key: WORKER_SHARED_SECRET
+        fromService:
+          type: web
+          name: mht-hoster-pro-web
+          envVarKey: WORKER_SHARED_SECRET
+      - key: ENCRYPTION_KEY
+        fromService:
+          type: web
+          name: mht-hoster-pro-web
+          envVarKey: ENCRYPTION_KEY
+      - key: MAIN_SERVER_URL
+        sync: false
+
+databases:
+  - name: mht-hoster-pro-db
+    plan: free
+    databaseName: mht_hoster_pro
+    user: mht_admin
