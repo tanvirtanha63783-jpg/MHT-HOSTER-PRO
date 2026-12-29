@@ -68,3 +68,31 @@ test('generateErrorId produces ERR- prefixed unique identifiers', () => {
   assert.ok(id1.startsWith('ERR-'));
   assert.notEqual(id1, id2);
 });
+
+test('admin environment verification refuses missing ADMIN_PASSWORD', () => {
+  const prev = process.env.ADMIN_PASSWORD;
+  delete process.env.ADMIN_PASSWORD;
+  const { getAdminEnvConfig, timingSafeEquals } = require('./admin');
+  const cfg = getAdminEnvConfig();
+  assert.equal(cfg.configured, false);
+  assert.equal(timingSafeEquals('secret123', 'secret123'), true);
+  assert.equal(timingSafeEquals('secret123', 'secret124'), false);
+  assert.equal(timingSafeEquals('short', 'muchlonger'), false);
+  if (prev !== undefined) process.env.ADMIN_PASSWORD = prev;
+});
+
+test('telegram inspectPythonProject does not mutate arbitrary source files', () => {
+  const { inspectPythonProject } = require('./telegram');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mht-bot-inspect-'));
+  const sample = "import os\nTOKEN = '123456789:AAExampleSecretTokenValue123456789012'\nprint('bot')\n";
+  fs.writeFileSync(path.join(dir, 'bot.py'), sample, 'utf8');
+  fs.writeFileSync(path.join(dir, 'requirements.txt'), 'requests==2.32.3\n', 'utf8');
+
+  const result = inspectPythonProject(dir);
+  assert.equal(result.entryFile, 'bot.py');
+  assert.deepEqual(result.dependencies, ['requests==2.32.3']);
+  assert.deepEqual(result.hardcodedTokenFiles, ['bot.py']);
+  // Ensure source file was NOT blindly rewritten
+  assert.equal(fs.readFileSync(path.join(dir, 'bot.py'), 'utf8'), sample);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

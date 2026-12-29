@@ -10,32 +10,59 @@ const { hashToken, generateCsrfToken, buildErrorPayload } = require('./security'
 
 const router = express.Router();
 
-const JWT_SECRET = () => process.env.JWT_SECRET || 'mht-dev-jwt-secret-change-in-production';
+const getSessionSecret = () => process.env.SESSION_SECRET || process.env.JWT_SECRET || 'mht-dev-session-secret-change-in-production';
 const SESSION_COOKIE = 'mht_session';
 const CSRF_COOKIE = 'mht_csrf';
 const SESSION_TTL_DAYS = Number(process.env.SESSION_TTL_DAYS || 30);
 
-const registerSchema = z.object({
-  email: z.string().email().max(180),
-  username: z.string().min(3).max(32).regex(/^[a-zA-Z0-9_-]+$/, 'Username may only contain letters, numbers, underscores, and hyphens'),
-  fullName: z.string().min(1).max(80).optional(),
-  password: z.string().min(8).max(128),
-});
+const registerSchema = z
+  .object({
+    fullName: z.preprocess(
+      v => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+      z.string().trim().min(1, 'Full name is required').max(80, 'Full name must be 80 characters or fewer').optional()
+    ),
+    username: z
+      .string({ required_error: 'Username is required' })
+      .trim()
+      .min(3, 'Username must be at least 3 characters')
+      .max(32, 'Username must be 32 characters or fewer')
+      .regex(/^[a-zA-Z0-9._-]+$/, 'Username may only contain letters, numbers, dots, underscores, and hyphens'),
+    email: z
+      .string({ required_error: 'Email address is required' })
+      .trim()
+      .email('Please enter a valid email address')
+      .max(180, 'Email address is too long'),
+    password: z
+      .string({ required_error: 'Password is required' })
+      .min(8, 'Password must be at least 8 characters')
+      .max(128, 'Password must be 128 characters or fewer'),
+    confirmPassword: z.string().optional(),
+  })
+  .refine(data => data.confirmPassword === undefined || data.password === data.confirmPassword, {
+    message: 'Password and confirm password do not match',
+    path: ['confirmPassword'],
+  });
 
 const loginSchema = z.object({
-  identifier: z.string().min(1).max(180),
-  password: z.string().min(1).max(128),
+  identifier: z.string().trim().min(1, 'Enter your email or username').max(180),
+  password: z.string().min(1, 'Enter your password').max(128),
   rememberMe: z.boolean().optional(),
 });
 
 const forgotSchema = z.object({
-  email: z.string().email().max(180),
+  email: z.string().trim().email('Please enter a valid email address').max(180),
 });
 
 const resetSchema = z.object({
   token: z.string().min(16).max(256),
-  password: z.string().min(8).max(128),
+  password: z.string().min(8, 'New password must be at least 8 characters').max(128),
 });
+
+function isHttpsRequest(req) {
+  if (!req) return process.env.NODE_ENV === 'production';
+  const proto = String(req.headers?.['x-forwarded-proto'] || '').split(',')[0].trim();
+  return Boolean(req.secure || proto === 'https');
+}
 
 function parseDeviceLabel(ua = '') {
   const s = String(ua);
@@ -62,19 +89,19 @@ function parseDeviceLabel(ua = '') {
   return `${browser} on ${os}`;
 }
 
-function setSessionCookies(res, rawToken, csrfToken, ttlDays) {
-  const isProd = process.env.NODE_ENV === 'production';
+function setSessionCookies(req, res, rawToken, csrfToken, ttlDays) {
+  const secure = isHttpsRequest(req);
   const maxAgeMs = ttlDays * 24 * 60 * 60 * 1000;
   res.cookie(SESSION_COOKIE, rawToken, {
     httpOnly: true,
-    secure: isProd,
+    secure,
     sameSite: 'lax',
     maxAge: maxAgeMs,
     path: '/',
   });
   res.cookie(CSRF_COOKIE, csrfToken, {
     httpOnly: false,
-    secure: isProd,
+    secure,
     sameSite: 'lax',
     maxAge: maxAgeMs,
     path: '/',
@@ -114,9 +141,11 @@ function sanitizeUser(user) {
 
 async function createUserSession(req, res, user, ttlDays = SESSION_TTL_DAYS) {
   const db = getPrisma();
-  const rawToken = jwt.sign({ sub: user.id, nonce: crypto.randomBytes(8).toString('hex') }, JWT_SECRET(), {
-    expiresIn: `${ttlDays}d`,
-  });
+  const rawToken = jwt.sign(
+    { sub: user.id, nonce: crypto.randomBytes(8).toString('hex') },
+    getSessionSecret(),
+    { expiresIn: `${ttlDays}d` }
+  );
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000);
   const userAgent = req.headers['user-agent'] || '';
@@ -134,7 +163,7 @@ async function createUserSession(req, res, user, ttlDays = SESSION_TTL_DAYS) {
   });
 
   const csrfToken = generateCsrfToken();
-  setSessionCookies(res, rawToken, csrfToken, ttlDays);
+  setSessionCookies(req, res, rawToken, csrfToken, ttlDays);
   return { session, csrfToken };
 }
 
@@ -142,7 +171,6 @@ async function requireAuth(req, res, next) {
   try {
     const db = getPrisma();
 
-    // Check API key header first
     const apiKeyHeader = req.headers['x-api-key'];
     if (apiKeyHeader && typeof apiKeyHeader === 'string') {
       const keyHash = hashToken(apiKeyHeader.trim());
@@ -169,9 +197,8 @@ async function requireAuth(req, res, next) {
       return res.status(401).json(buildErrorPayload('Authentication required'));
     }
 
-    let decoded;
     try {
-      decoded = jwt.verify(rawToken, JWT_SECRET());
+      jwt.verify(rawToken, getSessionSecret());
     } catch {
       clearSessionCookies(res);
       return res.status(401).json(buildErrorPayload('Session expired or invalid'));
@@ -193,18 +220,16 @@ async function requireAuth(req, res, next) {
       return res.status(403).json(buildErrorPayload('Your account has been suspended. Contact support.'));
     }
 
-    // Touch lastUsedAt quietly every few minutes
     if (Date.now() - new Date(session.lastUsedAt).getTime() > 5 * 60 * 1000) {
       db.session.update({ where: { id: session.id }, data: { lastUsedAt: new Date() } }).catch(() => {});
     }
 
     req.user = session.user;
     req.session = session;
-    req.isApiKeyAuth = false;
     next();
   } catch (err) {
     console.error('[AUTH_ERROR]', err.message);
-    return res.status(500).json(buildErrorPayload('Authentication verification failed'));
+    return res.status(500).json(buildErrorPayload('Authentication verification failed', err.message));
   }
 }
 
@@ -218,8 +243,9 @@ function requireAdmin(req, res, next) {
 function verifyCsrf(req, res, next) {
   const safeMethods = ['GET', 'HEAD', 'OPTIONS'];
   if (safeMethods.includes(req.method)) return next();
-  // Skip CSRF check for API key authentication or auth entry points
   if (req.headers['x-api-key'] || req.headers.authorization?.startsWith('Bearer ')) return next();
+  // Admin login/logout use separate env-backed cookie flow
+  if (req.path === '/admin/login' || req.path === '/admin/logout') return next();
   const cookieToken = req.cookies?.[CSRF_COOKIE];
   const headerToken = req.headers['x-csrf-token'];
   if (!cookieToken || !headerToken || cookieToken !== headerToken) {
@@ -232,7 +258,7 @@ router.get('/csrf', (req, res) => {
   const token = req.cookies?.[CSRF_COOKIE] || generateCsrfToken();
   res.cookie(CSRF_COOKIE, token, {
     httpOnly: false,
-    secure: process.env.NODE_ENV === 'production',
+    secure: isHttpsRequest(req),
     sameSite: 'lax',
     path: '/',
   });
@@ -241,10 +267,15 @@ router.get('/csrf', (req, res) => {
 
 router.post('/register', async (req, res) => {
   try {
-    const parsed = registerSchema.safeParse(req.body);
+    const parsed = registerSchema.safeParse(req.body || {});
     if (!parsed.success) {
-      return res.status(400).json(buildErrorPayload('Invalid registration details', parsed.error.issues.map(i => i.message).join('; ')));
+      const details = parsed.error.issues.map(i => i.message);
+      const primary = details[0] || 'Please check your registration details.';
+      return res.status(400).json(
+        buildErrorPayload(primary, details.join('; '), { fields: parsed.error.issues.map(i => ({ field: i.path.join('.'), message: i.message })) })
+      );
     }
+
     const email = parsed.data.email.trim().toLowerCase();
     const username = parsed.data.username.trim().toLowerCase();
     const fullName = (parsed.data.fullName || username).trim();
@@ -255,12 +286,11 @@ router.post('/register', async (req, res) => {
     });
     if (existing) {
       const field = existing.email === email ? 'Email address' : 'Username';
-      return res.status(409).json(buildErrorPayload(`${field} is already registered`));
+      return res.status(409).json(buildErrorPayload(`${field} is already registered. Please sign in or choose another.`));
     }
 
     const passwordHash = await bcrypt.hash(parsed.data.password, 12);
-    const userCount = await db.user.count();
-    const role = userCount === 0 ? 'ADMIN' : 'USER';
+    const botLimitDefault = Math.max(1, Number(process.env.BOT_LIMIT_PER_USER || 10));
 
     const user = await db.user.create({
       data: {
@@ -268,7 +298,7 @@ router.post('/register', async (req, res) => {
         username,
         fullName,
         passwordHash,
-        role,
+        role: 'USER',
         lastLoginAt: new Date(),
       },
     });
@@ -276,12 +306,12 @@ router.post('/register', async (req, res) => {
     await db.subscription.create({
       data: {
         userId: user.id,
-        plan: role === 'ADMIN' ? 'BUSINESS' : 'FREE',
-        websiteLimit: role === 'ADMIN' ? 100 : 3,
-        botLimit: role === 'ADMIN' ? 50 : 2,
-        apkBuildLimit: role === 'ADMIN' ? 500 : 10,
-        storageLimitMb: role === 'ADMIN' ? 10240 : 500,
-        buildMinutesMax: role === 'ADMIN' ? 1000 : 60,
+        plan: 'FREE',
+        websiteLimit: 999999,
+        botLimit: botLimitDefault,
+        apkBuildLimit: 999999,
+        storageLimitMb: 2048,
+        buildMinutesMax: 120,
         priceUsd: 0,
       },
     });
@@ -291,7 +321,7 @@ router.post('/register', async (req, res) => {
         userId: user.id,
         type: 'SYSTEM',
         title: 'Welcome to MHT HOSTER PRO',
-        message: 'Your account is ready. Deploy a website, Telegram bot, or build an Android APK.',
+        message: `Your account is active. You can create unlimited website and APK projects, and run up to ${botLimitDefault} Telegram bots.`,
       },
     });
 
@@ -302,21 +332,23 @@ router.post('/register', async (req, res) => {
       entityType: 'user',
       entityId: user.id,
       ipAddress: req.ip,
-      metadata: { role },
     });
 
     return res.status(201).json({ user: sanitizeUser(user), csrfToken });
   } catch (err) {
     console.error('[REGISTER_ERROR]', err.message);
-    return res.status(500).json(buildErrorPayload('Unable to create account right now', err.message));
+    if (err.code === 'P2002') {
+      return res.status(409).json(buildErrorPayload('That email or username is already registered.'));
+    }
+    return res.status(500).json(buildErrorPayload('Unable to create account right now. Verify PostgreSQL connection.', err.message));
   }
 });
 
 router.post('/login', async (req, res) => {
   try {
-    const parsed = loginSchema.safeParse(req.body);
+    const parsed = loginSchema.safeParse(req.body || {});
     if (!parsed.success) {
-      return res.status(400).json(buildErrorPayload('Please enter your email/username and password'));
+      return res.status(400).json(buildErrorPayload(parsed.error.issues[0]?.message || 'Please enter your email/username and password'));
     }
     const identifier = parsed.data.identifier.trim().toLowerCase();
     const db = getPrisma();
@@ -326,7 +358,7 @@ router.post('/login', async (req, res) => {
     });
 
     if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
-      return res.status(401).json(buildErrorPayload('Invalid credentials'));
+      return res.status(401).json(buildErrorPayload('Invalid email/username or password'));
     }
     if (user.status === 'SUSPENDED') {
       return res.status(403).json(buildErrorPayload('Account suspended. Please contact support.'));
@@ -356,8 +388,13 @@ router.post('/login', async (req, res) => {
     return res.json({ user: sanitizeUser(user), csrfToken });
   } catch (err) {
     console.error('[LOGIN_ERROR]', err.message);
-    return res.status(500).json(buildErrorPayload('Unable to sign in right now', err.message));
+    return res.status(500).json(buildErrorPayload('Unable to sign in right now. Verify PostgreSQL connection.', err.message));
   }
+});
+
+router.post('/refresh', requireAuth, async (req, res) => {
+  const { csrfToken } = await createUserSession(req, res, req.user, SESSION_TTL_DAYS);
+  res.json({ success: true, csrfToken, user: sanitizeUser(req.user) });
 });
 
 router.post('/logout', async (req, res) => {
@@ -371,7 +408,7 @@ router.post('/logout', async (req, res) => {
       });
     }
   } catch {
-    // proceed to clear cookies
+    // proceed
   }
   clearSessionCookies(res);
   res.json({ success: true });
@@ -391,7 +428,7 @@ router.get('/me', requireAuth, async (req, res) => {
 });
 
 router.post('/forgot-password', async (req, res) => {
-  const parsed = forgotSchema.safeParse(req.body);
+  const parsed = forgotSchema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json(buildErrorPayload('Please provide a valid email address'));
   }
@@ -399,7 +436,6 @@ router.post('/forgot-password', async (req, res) => {
   const db = getPrisma();
   const user = await db.user.findUnique({ where: { email } });
 
-  // Always return neutral response to prevent email enumeration
   const response = {
     message: 'If an account exists for that email, password reset instructions have been prepared.',
     emailConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
@@ -450,9 +486,9 @@ router.post('/forgot-password', async (req, res) => {
 });
 
 router.post('/reset-password', async (req, res) => {
-  const parsed = resetSchema.safeParse(req.body);
+  const parsed = resetSchema.safeParse(req.body || {});
   if (!parsed.success) {
-    return res.status(400).json(buildErrorPayload('Invalid token or password (minimum 8 characters)'));
+    return res.status(400).json(buildErrorPayload(parsed.error.issues[0]?.message || 'Invalid token or password'));
   }
   const db = getPrisma();
   const tokenHash = hashToken(parsed.data.token);
@@ -490,4 +526,7 @@ module.exports = {
   requireAdmin,
   verifyCsrf,
   sanitizeUser,
+  registerSchema,
+  loginSchema,
+  isHttpsRequest,
 };

@@ -13,17 +13,31 @@ services:
       - key: NODE_ENV
         value: production
       - key: PORT
-        value: 3000
+        value: 10000
       - key: DATABASE_URL
         fromDatabase:
           name: mht-hoster-pro-db
           property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
       - key: JWT_SECRET
         generateValue: true
       - key: ENCRYPTION_KEY
         generateValue: true
       - key: WORKER_SHARED_SECRET
         generateValue: true
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_SESSION_SECRET
+        generateValue: true
+      - key: BOT_LIMIT_PER_USER
+        value: 10
+      - key: STORAGE_PROVIDER
+        value: local
       - key: DATA_ROOT
         value: /data/mht-hoster-pro
       - key: RENDER_API_KEY

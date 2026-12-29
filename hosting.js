@@ -141,11 +141,7 @@ router.post('/', async (req, res) => {
   }
 
   const db = getPrisma();
-  const sub = await getUserSubscription(req.user.id);
-  const currentCount = await db.project.count({ where: { userId: req.user.id, type: 'WEBSITE' } });
-  if (currentCount >= sub.websiteLimit) {
-    return res.status(403).json(buildErrorPayload(`Website limit reached (${sub.websiteLimit}) for your ${sub.plan} plan.`));
-  }
+  // Unlimited website project records allowed at application level; deployments respect provider quotas & capacity
 
   const baseSlug = sanitizeSlug(parsed.data.desiredName || parsed.data.name);
   const slug = `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`;

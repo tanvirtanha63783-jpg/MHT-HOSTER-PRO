@@ -200,9 +200,7 @@ function buildNav() {
     { id: 'support', label: t('support') },
     { id: 'settings', label: t('settings') },
   ];
-  if (state.user?.role === 'ADMIN') {
-    navItems.push({ section: 'Administration' }, { id: 'admin', label: t('admin') });
-  }
+  navItems.push({ section: 'Administration' }, { id: 'admin', label: t('admin') });
 
   const sidebarNav = document.getElementById('sidebarNav');
   sidebarNav.innerHTML = navItems.map(item => {
@@ -564,7 +562,7 @@ async function renderTelegram(root) {
     <div class="page-header reveal">
       <div>
         <h1 class="page-title">${t('telegram')} — 24/7 Python Worker</h1>
-        <p class="page-subtitle">${esc(data.workerLimitations || '')}</p>
+        <p class="page-subtitle">Running: <strong>${data.runningCount || 0} / ${data.botLimit || 10}</strong> — ${esc(data.workerLimitations || '')}</p>
       </div>
       <button id="newBotBtn" class="btn btn-primary">Deploy Telegram Bot</button>
     </div>
@@ -1113,22 +1111,110 @@ async function renderSettings(root) {
 }
 
 async function renderAdmin(root) {
-  const [ov, users] = await Promise.all([api('/api/admin/overview'), api('/api/admin/users')]);
+  const status = await api('/api/admin/status');
+  if (!status.configured) {
+    root.innerHTML = `
+      <div class="glass-card admin-gate-card reveal">
+        <h2 style="margin-top:0;">Admin Configuration Required</h2>
+        <p class="muted">${esc(status.message)}</p>
+        <div class="terminal-box mt-2">ADMIN_USERNAME=your_admin
+ADMIN_PASSWORD=your_strong_password
+ADMIN_EMAIL=admin@yourdomain.com
+ADMIN_SESSION_SECRET=random_64_char_secret</div>
+      </div>
+    `;
+    return;
+  }
+
+  let authenticated = false;
+  try {
+    await api('/api/admin/me');
+    authenticated = true;
+  } catch {
+    authenticated = false;
+  }
+
+  if (!authenticated) {
+    root.innerHTML = `
+      <div class="glass-card admin-gate-card reveal">
+        <h2 style="margin-top:0;">Administrator Sign In</h2>
+        <p class="muted mb-2">Authenticate using server environment credentials (separate from standard user accounts).</p>
+        <form id="adminLoginForm">
+          <div class="field"><label>Admin Username or Email</label><input id="admUser" required autocomplete="username" /></div>
+          <div class="field"><label>Admin Password</label><input id="admPass" type="password" required autocomplete="current-password" /></div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">Unlock Admin Panel</button>
+        </form>
+        <p id="admErr" class="muted mt-2" style="color:#f87171;"></p>
+      </div>
+    `;
+    document.getElementById('adminLoginForm').onsubmit = async e => {
+      e.preventDefault();
+      document.getElementById('admErr').textContent = '';
+      try {
+        await api('/api/admin/login', {
+          method: 'POST',
+          body: {
+            identifier: document.getElementById('admUser').value.trim(),
+            password: document.getElementById('admPass').value,
+          },
+        });
+        toast('Administrator session unlocked.');
+        navigate('admin');
+      } catch (err) {
+        document.getElementById('admErr').textContent = err.message;
+      }
+    };
+    return;
+  }
+
+  const [ov, users, audit] = await Promise.all([
+    api('/api/admin/overview'),
+    api('/api/admin/users'),
+    api('/api/admin/audit-logs'),
+  ]);
   const s = ov.stats;
   root.innerHTML = `
-    <div class="page-header reveal"><div><h1 class="page-title">${t('admin')}</h1><p class="page-subtitle">Restricted system administration, user moderation, and infrastructure health.</p></div></div>
+    <div class="page-header reveal">
+      <div>
+        <h1 class="page-title">${t('admin')}</h1>
+        <p class="page-subtitle">Environment-secured administrator control center. Bot limit/user: <strong>${s.botLimitPerUser}</strong></p>
+      </div>
+      <div class="row">
+        <button id="admLimitBtn" class="btn btn-sm">Set Bot Limit</button>
+        <button id="admLogoutBtn" class="btn btn-danger btn-sm">Lock Admin Panel</button>
+      </div>
+    </div>
     <div class="grid-stats">
       <div class="glass-card stat-card reveal"><div class="stat-top"><span>Total Users</span></div><div class="stat-value">${s.totalUsers}</div></div>
       <div class="glass-card stat-card reveal"><div class="stat-top"><span>Websites</span></div><div class="stat-value">${s.totalWebsites}</div></div>
-      <div class="glass-card stat-card reveal"><div class="stat-top"><span>Bots</span></div><div class="stat-value">${s.totalBots}</div></div>
+      <div class="glass-card stat-card reveal"><div class="stat-top"><span>Running Bots</span></div><div class="stat-value">${s.runningBots} / ${s.totalBots}</div></div>
+      <div class="glass-card stat-card reveal"><div class="stat-top"><span>APK Builds (OK/Fail)</span></div><div class="stat-value">${s.successfulBuilds}/${s.failedBuilds}</div></div>
       <div class="glass-card stat-card reveal"><div class="stat-top"><span>DB Health</span></div><div class="stat-value">${ov.health.database.healthy ? 'OK' : 'ERR'}</div></div>
+      <div class="glass-card stat-card reveal"><div class="stat-top"><span>Bot Worker</span></div><div class="stat-value">${esc(ov.health.botWorker.status)}</div></div>
     </div>
-    <div class="glass-card table-wrap reveal">
+    <div class="glass-card table-wrap reveal mb-2">
       <h3 style="margin-top:0;">Users</h3>
       <table><thead><tr><th>User</th><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
       <tbody>${(users.users || []).map(u => `<tr><td>${esc(u.username)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td>${esc(u.status)}</td><td><button class="btn btn-sm" data-toggle-user="${u.id}" data-cur="${u.status}">${u.status === 'ACTIVE' ? 'Suspend' : 'Restore'}</button></td></tr>`).join('')}</tbody></table>
     </div>
+    <div class="glass-card table-wrap reveal">
+      <h3 style="margin-top:0;">Recent Audit Logs</h3>
+      <table><thead><tr><th>Action</th><th>IP</th><th>Time</th></tr></thead>
+      <tbody>${(audit.logs || []).slice(0, 20).map(l => `<tr><td>${esc(l.action)}</td><td>${esc(l.ipAddress || '-')}</td><td>${new Date(l.createdAt).toLocaleString()}</td></tr>`).join('')}</tbody></table>
+    </div>
   `;
+  document.getElementById('admLogoutBtn').onclick = async () => {
+    await api('/api/admin/logout', { method: 'POST' });
+    toast('Admin panel locked.');
+    navigate('admin');
+  };
+  document.getElementById('admLimitBtn').onclick = async () => {
+    const val = prompt('Set BOT_LIMIT_PER_USER (1-100):', String(s.botLimitPerUser || 10));
+    if (!val) return;
+    await api('/api/admin/limits', { method: 'POST', body: { botLimitPerUser: Number(val) } });
+    toast('Bot limit updated.');
+    navigate('admin');
+  };
   root.querySelectorAll('[data-toggle-user]').forEach(b => b.onclick = async () => {
     const next = b.dataset.cur === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
     await api(`/api/admin/users/${b.dataset.toggleUser}/status`, { method: 'PATCH', body: { status: next } });
@@ -1174,10 +1260,11 @@ document.getElementById('registerForm').onsubmit = async e => {
     const res = await api('/api/auth/register', {
       method: 'POST',
       body: {
-        fullName: document.getElementById('regName').value,
-        username: document.getElementById('regUsername').value,
-        email: document.getElementById('regEmail').value,
+        fullName: document.getElementById('regName').value.trim(),
+        username: document.getElementById('regUsername').value.trim(),
+        email: document.getElementById('regEmail').value.trim(),
         password: document.getElementById('regPassword').value,
+        confirmPassword: document.getElementById('regConfirmPassword').value,
       },
     });
     state.user = res.user;
@@ -1186,6 +1273,46 @@ document.getElementById('registerForm').onsubmit = async e => {
   } catch (err) {
     document.getElementById('authError').textContent = err.message;
   }
+};
+
+
+document.getElementById('forgotBtn').onclick = () => {
+  openModal(`
+    <h3 style="margin-top:0;">Reset Your Password</h3>
+    <p class="muted mb-2">Enter your registered email address to request a password reset token.</p>
+    <form id="forgotForm">
+      <div class="field"><label>Email Address</label><input id="fpEmail" type="email" required placeholder="you@example.com" /></div>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Send Reset Instructions</button>
+      </div>
+    </form>
+    <div id="fpResult" class="muted mt-2"></div>
+    <hr style="border:0;border-top:1px solid var(--glass-border);margin:18px 0;" />
+    <h4 style="margin:0 0 10px;">Already have a reset token?</h4>
+    <form id="resetForm">
+      <div class="field"><label>Reset Token</label><input id="rpToken" required placeholder="Paste reset token" /></div>
+      <div class="field"><label>New Password (min 8 chars)</label><input id="rpPass" type="password" required minlength="8" /></div>
+      <button type="submit" class="btn btn-success" style="width:100%;">Update Password</button>
+    </form>
+  `);
+  document.getElementById('forgotForm').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const res = await api('/api/auth/forgot-password', { method: 'POST', body: { email: document.getElementById('fpEmail').value.trim() } });
+      document.getElementById('fpResult').textContent = res.devResetToken
+        ? `${res.message} (Dev token: ${res.devResetToken})`
+        : res.message;
+    } catch (err) { toast(err.message, true); }
+  };
+  document.getElementById('resetForm').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const res = await api('/api/auth/reset-password', { method: 'POST', body: { token: document.getElementById('rpToken').value.trim(), password: document.getElementById('rpPass').value } });
+      closeModal();
+      toast(res.message || 'Password updated.');
+    } catch (err) { toast(err.message, true); }
+  };
 };
 
 document.getElementById('logoutBtn').onclick = async () => {

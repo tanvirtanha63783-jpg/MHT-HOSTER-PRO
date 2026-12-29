@@ -205,11 +205,7 @@ router.post('/', async (req, res) => {
   }
 
   const db = getPrisma();
-  const sub = await getUserSubscription(req.user.id);
-  const currentBuilds = await db.buildJob.count({ where: { userId: req.user.id } });
-  if (currentBuilds >= sub.apkBuildLimit) {
-    return res.status(403).json(buildErrorPayload(`Monthly APK build limit reached (${sub.apkBuildLimit}).`));
-  }
+  // Unlimited APK project records allowed at application level; builds respect worker concurrency & storage
 
   const slug = `${sanitizeSlug(parsed.data.appName)}-${crypto.randomBytes(2).toString('hex')}`;
   const projectDir = path.join(DIRS.apks, slug);
